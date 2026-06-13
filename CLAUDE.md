@@ -114,6 +114,14 @@ Per-user OAuth token caches are Fernet-encrypted (`app/auth.py`) and stored in
 - **Redis**: Rspamd per-user Bayes tokens.
 - **ChromaDB**: two paths — `chroma_path` (mem0 memories) and
   `chroma_path + "_search"` (message search). They must be separate clients.
+  **Keep ChromaDB embedded** — both clients are in-process (`PersistentClient`
+  in `app/search_index.py`; mem0's `provider: chroma` + local `path` in
+  `app/chat.py`). Do **not** switch to `HttpClient` or stand up a `chroma run`
+  server: ChromaDB's FastAPI server has a pre-auth RCE (CVE-2026-45829,
+  "ChromaToast") that parses client-supplied embedding configs before
+  authenticating. Embedded mode never starts that server, so the attack surface
+  doesn't exist as deployed. If a server is ever genuinely needed, never expose
+  its port and front it with auth.
 
 ## Conventions
 
