@@ -1107,7 +1107,7 @@ async def _stream_chat_reply(
             yield fragment
     except chat_module.OllamaChatError as exc:
         logger.warning("chat stream: %s", exc)
-        msg = f"\n\n⚠ {exc}"
+        msg = "\n\n⚠ Chat backend is currently unavailable. Please try again."
         collected.append(msg)
         yield msg
     except Exception:

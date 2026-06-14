@@ -565,9 +565,9 @@ async def _execute_tool(user_id: str, name: str, arguments: dict) -> dict:
         return {"ok": False, "error": f"unknown tool: {name}"}
     try:
         return await fn(user_id, arguments or {})
-    except Exception as exc:
+    except Exception:
         logger.exception("tool %s failed", name)
-        return {"ok": False, "error": f"{type(exc).__name__}: {exc}"}
+        return {"ok": False, "error": "tool execution failed"}
 
 
 async def _call_ollama_chat_with_tools(messages: list[dict]) -> dict:
@@ -639,7 +639,8 @@ async def chat_with_tools_stream(
         try:
             response = await _call_ollama_chat_with_tools(messages)
         except OllamaChatError as exc:
-            yield f"\n\n⚠ {exc}"
+            logger.warning("chat_with_tools_stream ollama error: %s", exc)
+            yield "\n\n⚠ Chat backend is currently unavailable. Please try again."
             return
 
         msg = response.get("message") or {}
