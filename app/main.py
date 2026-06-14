@@ -296,14 +296,14 @@ async def auth_cli_token(request: Request):
 async def ui_create_task(request: Request):
     user_id = _require_user(request)
     task_id = await _insert_task(user_id)
-    return RedirectResponse(f"/ui/tasks/{task_id}", status_code=303)
+    return _task_redirect(task_id)
 
 
 @app.post("/ui/tasks/purge")
 async def ui_create_purge(request: Request):
     user_id = _require_user(request)
     task_id = await _insert_task(user_id, kind="purge")
-    return RedirectResponse(f"/ui/tasks/{task_id}", status_code=303)
+    return _task_redirect(task_id)
 
 
 # ── digests ──────────────────────────────────────────────────────────────
@@ -400,6 +400,22 @@ def _find_message(task: dict, message_id: str) -> dict:
     return target
 
 
+def _task_redirect(task_id: str) -> RedirectResponse:
+    """Redirect back to a task's page.
+
+    `task_id` arrives as a path parameter and is therefore untrusted. Task ids
+    are always uuid4 strings (see worker.py), so we re-parse the value and build
+    the Location header from the canonical UUID form. This makes the redirect
+    target independent of the raw user input, preventing a tainted value from
+    being reflected into the Location header (open-redirect / header-injection
+    hardening). A malformed id can't be a real task, so we 404 it."""
+    try:
+        safe_id = str(uuid.UUID(str(task_id)))
+    except ValueError:
+        raise HTTPException(status_code=404, detail="Unknown task")
+    return RedirectResponse(f"/ui/tasks/{safe_id}", status_code=303)
+
+
 async def _save_result(task_id: str, result: dict) -> None:
     async with aiosqlite.connect(settings.db_path) as db:
         await db.execute(
@@ -489,14 +505,14 @@ async def ui_delete_message(task_id: str, message_id: str, request: Request):
     task = await _load_task(user_id, task_id)
     target = _find_message(task, message_id)
     if target.get("deleted"):
-        return RedirectResponse(f"/ui/tasks/{task_id}", status_code=303)
+        return _task_redirect(task_id)
     await _delete_message(user_id, message_id)
     target["deleted"] = True
     target["deleted_at"] = datetime.now(timezone.utc).isoformat()
     await _save_result(task_id, task["result"])
     await sender_stats.bump_action(user_id, target.get("from"), deleted=1)
     rspamd_client.fire_learn(target, user_id, "spam")
-    return RedirectResponse(f"/ui/tasks/{task_id}", status_code=303)
+    return _task_redirect(task_id)
 
 
 @app.post("/ui/tasks/{task_id}/messages/{message_id}/keep")
@@ -509,7 +525,7 @@ async def ui_keep_message(task_id: str, message_id: str, request: Request):
     task = await _load_task(user_id, task_id)
     target = _find_message(task, message_id)
     if target.get("deleted") or target.get("auto_deleted"):
-        return RedirectResponse(f"/ui/tasks/{task_id}", status_code=303)
+        return _task_redirect(task_id)
     target["kept"] = True
     target["kept_at"] = datetime.now(timezone.utc).isoformat()
     target["spam"] = False
@@ -517,7 +533,7 @@ async def ui_keep_message(task_id: str, message_id: str, request: Request):
     await _save_result(task_id, task["result"])
     # Train the ham side — the highest-precision user-taste ham signal.
     rspamd_client.fire_learn(target, user_id, "ham")
-    return RedirectResponse(f"/ui/tasks/{task_id}", status_code=303)
+    return _task_redirect(task_id)
 
 
 @app.post("/ui/tasks/{task_id}/messages/{message_id}/unsubscribe")
@@ -526,12 +542,12 @@ async def ui_unsubscribe_message(task_id: str, message_id: str, request: Request
     task = await _load_task(user_id, task_id)
     target = _find_message(task, message_id)
     if target.get("unsubscribed"):
-        return RedirectResponse(f"/ui/tasks/{task_id}", status_code=303)
+        return _task_redirect(task_id)
     await _do_unsubscribe(target)
     await _save_result(task_id, task["result"])
     await sender_stats.bump_action(user_id, target.get("from"), unsubscribed=1)
     rspamd_client.fire_learn(target, user_id, "spam")
-    return RedirectResponse(f"/ui/tasks/{task_id}", status_code=303)
+    return _task_redirect(task_id)
 
 
 _BULK_ACTIONS = {
@@ -552,7 +568,7 @@ async def ui_bulk_action(task_id: str, action: str, request: Request):
     form = await request.form()
     message_ids = form.getlist("messages")
     if not message_ids:
-        return RedirectResponse(f"/ui/tasks/{task_id}", status_code=303)
+        return _task_redirect(task_id)
 
     task = await _load_task(user_id, task_id)
     if not task["result"]:
@@ -663,7 +679,7 @@ async def ui_bulk_action(task_id: str, action: str, request: Request):
                     or target.get("rule_applied") == "allow"
                 ):
                     rspamd_client.fire_learn(target, user_id, learn_label)
-    return RedirectResponse(f"/ui/tasks/{task_id}", status_code=303)
+    return _task_redirect(task_id)
 
 
 @app.post("/ui/tasks/{task_id}/messages/{message_id}/rule/{verdict}")
@@ -711,7 +727,7 @@ async def ui_set_rule(task_id: str, message_id: str, verdict: str, request: Requ
     rspamd_client.fire_learn(
         target, user_id, "spam" if verdict == "deny" else "ham"
     )
-    return RedirectResponse(f"/ui/tasks/{task_id}", status_code=303)
+    return _task_redirect(task_id)
 
 
 # ── senders / rules / settings ───────────────────────────────────────────
@@ -891,7 +907,7 @@ async def ui_unsubscribe_and_delete(task_id: str, message_id: str, request: Requ
     task = await _load_task(user_id, task_id)
     target = _find_message(task, message_id)
     if target.get("deleted"):
-        return RedirectResponse(f"/ui/tasks/{task_id}", status_code=303)
+        return _task_redirect(task_id)
     bumped_unsub = 0
     if not target.get("unsubscribed"):
         await _do_unsubscribe(target)
@@ -904,7 +920,7 @@ async def ui_unsubscribe_and_delete(task_id: str, message_id: str, request: Requ
         user_id, target.get("from"), deleted=1, unsubscribed=bumped_unsub
     )
     rspamd_client.fire_learn(target, user_id, "spam")
-    return RedirectResponse(f"/ui/tasks/{task_id}", status_code=303)
+    return _task_redirect(task_id)
 
 
 @app.post("/ui/tasks/{task_id}/messages/{message_id}/draft")
@@ -948,7 +964,7 @@ async def ui_draft_reply(task_id: str, message_id: str, request: Request):
     target["draft_created"] = True
     target["draft_text"] = text
     await _save_result(task_id, task["result"])
-    return RedirectResponse(f"/ui/tasks/{task_id}", status_code=303)
+    return _task_redirect(task_id)
 
 
 @app.post("/tasks", response_model=CreateTaskResponse, status_code=202)
@@ -1067,9 +1083,9 @@ async def ui_chat_send(request: Request, background_tasks: BackgroundTasks):
     except chat_module.OllamaChatError as exc:
         logger.warning("chat: %s", exc)
         reply = f"⚠ {exc}"
-    except Exception as exc:
+    except Exception:
         logger.exception("chat failed")
-        reply = f"Sorry — I hit an unexpected error: {exc}"
+        reply = "Sorry — I hit an unexpected error. Please try again."
 
     await _persist_chat_message(user_id, "assistant", reply)
     background_tasks.add_task(chat_module.remember, user_id, user_message, reply)
@@ -1094,9 +1110,9 @@ async def _stream_chat_reply(
         msg = f"\n\n⚠ {exc}"
         collected.append(msg)
         yield msg
-    except Exception as exc:
+    except Exception:
         logger.exception("chat streaming failed")
-        msg = f"\n\n⚠ Unexpected error: {exc}"
+        msg = "\n\n⚠ Unexpected error. Please try again."
         collected.append(msg)
         yield msg
     finally:
